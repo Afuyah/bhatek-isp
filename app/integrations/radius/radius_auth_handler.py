@@ -504,7 +504,14 @@ class RadiusAuthHandler:
                         session_type='hotspot',
                     )
 
-            # No valid auth method found
+            # No valid auth method found. Be precise about why: a customer who
+            # already holds an active plan needs their receipt code, not another
+            # purchase - telling them "no subscription" sends them to pay twice.
+            if subscription:
+                return self._reject(
+                    "Enter the M-Pesa receipt code from your payment to connect.",
+                    reason_code='code_required',
+                )
             return self._reject(
                 "No active subscription found. Please purchase a plan.",
                 reason_code='no_subscription',
