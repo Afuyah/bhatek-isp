@@ -887,6 +887,51 @@ class RouterService:
         interfaces.sort(key=lambda i: (not i['is_bridgeable'], i['name']))
         return {'interfaces': interfaces, 'count': len(interfaces)}
 
+    def _sync_service_records(self, router, topo) -> None:
+        """Mirror the services we just configured into the database.
+
+        Hotspot and PPPoE servers are created on the router by the plan; the
+        platform still needs its own row for each (sessions reference them).
+        The operator should never have to create these by hand.
+        """
+        from app.models.router import HotspotServer, PPPoeServer
+
+        if 'hotspot' in topo.services:
+            hotspot = (HotspotServer.query
+                       .filter_by(router_id=router.id, hotspot_id='hs-bhatek').first()
+                       or HotspotServer.query.filter_by(router_id=router.id).first())
+            if hotspot is None:
+                hotspot = HotspotServer(
+                    organization_id=router.organization_id, router_id=router.id,
+                    name='hs-bhatek', hotspot_id='hs-bhatek',
+                    interface='bridge-hotspot', address_pool='hs-pool',
+                    dns_name=topo.dns_name, is_active=True,
+                )
+                db.session.add(hotspot)
+            else:
+                hotspot.is_active = True
+                hotspot.interface = 'bridge-hotspot'
+                hotspot.address_pool = 'hs-pool'
+                hotspot.dns_name = topo.dns_name or hotspot.dns_name
+
+        if 'pppoe' in topo.services:
+            pppoe = (PPPoeServer.query
+                     .filter_by(router_id=router.id, service_name='bhatek').first()
+                     or PPPoeServer.query.filter_by(router_id=router.id).first())
+            if pppoe is None:
+                pppoe = PPPoeServer(
+                    organization_id=router.organization_id, router_id=router.id,
+                    name='pppoe-bhatek', interface='bridge-hotspot',
+                    service_name='bhatek', is_active=True,
+                )
+                db.session.add(pppoe)
+            else:
+                pppoe.is_active = True
+                pppoe.interface = 'bridge-hotspot'
+                pppoe.service_name = 'bhatek'
+
+        db.session.commit()
+
     def provision_config(self, router_id, organization_id, config=None,
                          roles=None, dry_run=False) -> Dict[str, Any]:
         """Preview (dry_run) or apply the hardening/topology/hotspot plan."""
@@ -922,6 +967,7 @@ class RouterService:
             router.settings = settings
             if result['success']:
                 router.status = 'online'
+                self._sync_service_records(router, topo)
             db.session.commit()
         return result
 

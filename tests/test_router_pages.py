@@ -192,3 +192,63 @@ def test_wizard_shows_the_portal_install_command(auth_client, app, ids):
     body = response.get_data(as_text=True)
     assert 'install.rsc' in body
     assert 'Copy portal command' in body
+
+
+def test_apply_creates_hotspot_and_pppoe_records(app, ids):
+    """The system creates both servers; the operator never adds them by hand."""
+    from uuid import UUID
+    from app.models.router import HotspotServer, PPPoeServer
+    from app.modules.router.service import RouterService
+
+    router_id = _make_router(app, ids['org_id'])
+    with app.app_context():
+        service = RouterService()
+        service._execute_via_vps = lambda *a, **k: [{'ret': 'ok'}]
+
+        result = service.provision_config(
+            router_id, ids['org_id'],
+            config={'services': ['hotspot', 'pppoe']}, dry_run=False)
+        assert result['success'], result
+
+        hotspots = HotspotServer.query.filter_by(router_id=UUID(router_id)).all()
+        pppoes = PPPoeServer.query.filter_by(router_id=UUID(router_id)).all()
+        assert len(hotspots) == 1, hotspots
+        assert hotspots[0].hotspot_id == 'hs-bhatek'
+        assert hotspots[0].interface == 'bridge-hotspot'
+        assert len(pppoes) == 1, pppoes
+        assert pppoes[0].service_name == 'bhatek'
+
+        # re-applying converges instead of duplicating the records
+        service.provision_config(
+            router_id, ids['org_id'],
+            config={'services': ['hotspot', 'pppoe']}, dry_run=False)
+        assert HotspotServer.query.filter_by(router_id=UUID(router_id)).count() == 1
+        assert PPPoeServer.query.filter_by(router_id=UUID(router_id)).count() == 1
+
+
+def test_pppoe_only_apply_creates_only_the_pppoe_record(app, ids):
+    from uuid import UUID
+    from app.models.router import HotspotServer, PPPoeServer
+    from app.modules.router.service import RouterService
+
+    router_id = _make_router(app, ids['org_id'])
+    with app.app_context():
+        service = RouterService()
+        service._execute_via_vps = lambda *a, **k: [{'ret': 'ok'}]
+        service.provision_config(router_id, ids['org_id'],
+                                 config={'services': ['pppoe']}, dry_run=False)
+
+        assert HotspotServer.query.filter_by(router_id=UUID(router_id)).count() == 0
+        assert PPPoeServer.query.filter_by(router_id=UUID(router_id)).count() == 1
+
+
+def test_router_page_has_no_manual_server_creation(auth_client, app, ids):
+    router_id = _make_router(app, ids['org_id'])
+    body = auth_client.get(
+        f"/organization/{ids['org_id']}/routers/{router_id}",
+        headers={'Accept': 'text/html'},
+    ).get_data(as_text=True)
+
+    assert 'hotspot-servers/create' not in body
+    assert 'pppoe-servers/create' not in body
+    assert 'Configure in Link a MikroTik' in body

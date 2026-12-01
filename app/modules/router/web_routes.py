@@ -591,53 +591,6 @@ def retry_radius_config(org_id, router_id, current_user=None, current_organizati
 # HOTSPOT SERVER — CREATE (on MikroTik via VPS + database)
 # =============================================================================
 
-@router_web_bp.route('/hotspot-servers/create', methods=['GET', 'POST'])
-@web_router_access_required
-def create_hotspot(org_id, current_user=None, current_organization=None):
-    """GET/POST — Create hotspot server on router + database."""
-    router_id = request.args.get('router_id')
-    if not router_id:
-        flash('Router ID is required', 'danger')
-        return redirect(url_for('router_web.index', org_id=org_id))
-
-    try:
-        router_uuid = UUID(router_id)
-        router = router_service.get_router(router_uuid, current_organization.id)
-
-        if request.method == 'GET':
-            return render_template('web/router/hotspot_create.html',
-                                   organization=current_organization, user=current_user, router=router)
-
-        # Build data from form
-        data = {
-            'name': request.form.get('name', '').strip(),
-            'interface': request.form.get('interface', 'bridge'),
-            'address_pool': request.form.get('address_pool', 'dhcp_pool1'),
-        }
-
-        if not data['name']:
-            flash('Hotspot server name is required', 'danger')
-            return render_template('web/router/hotspot_create.html',
-                                   organization=current_organization, user=current_user, router=router)
-
-        # Create on MikroTik via VPS + save to database
-        result = router_service.create_hotspot_server(
-            router_id=router_uuid,
-            organization_id=current_organization.id,
-            data=data,
-        )
-        flash('Hotspot server created on router!', 'success')
-
-    except ValueError:
-        flash('Invalid router ID format', 'danger')
-        return redirect(url_for('router_web.index', org_id=org_id))
-    except Exception as e:
-        logger.error(f"Error creating hotspot server: {e}", exc_info=True)
-        flash(f'Error: {str(e)}', 'danger')
-
-    return redirect(url_for('router_web.show', org_id=org_id, router_id=router_id))
-
-
 @router_web_bp.route('/hotspot-servers/<hotspot_id>/edit', methods=['GET', 'POST'])
 @web_router_access_required
 def edit_hotspot(org_id, hotspot_id, current_user=None, current_organization=None):
@@ -677,55 +630,6 @@ def edit_hotspot(org_id, hotspot_id, current_user=None, current_organization=Non
 # =============================================================================
 # PPPoE SERVER — CREATE (on MikroTik via VPS + database)
 # =============================================================================
-
-@router_web_bp.route('/pppoe-servers/create', methods=['GET', 'POST'])
-@web_router_access_required
-def create_pppoe(org_id, current_user=None, current_organization=None):
-    """GET/POST — Create PPPoE server on router + database."""
-    router_id = request.args.get('router_id')
-    if not router_id:
-        flash('Router ID is required', 'danger')
-        return redirect(url_for('router_web.index', org_id=org_id))
-
-    try:
-        router_uuid = UUID(router_id)
-        router = router_service.get_router(router_uuid, current_organization.id)
-
-        if request.method == 'GET':
-            return render_template('web/router/pppoe_create.html',
-                                   organization=current_organization, user=current_user, router=router)
-
-        # Build data from form
-        data = {
-            'name': request.form.get('name', '').strip(),
-            'interface': request.form.get('interface', 'ether1'),
-            'service_name': request.form.get('service_name', 'pppoe-service'),
-            'mtu': request.form.get('mtu', 1492, type=int),
-            'max_sessions': request.form.get('max_sessions', 100, type=int),
-        }
-
-        if not data['name']:
-            flash('PPPoE server name is required', 'danger')
-            return render_template('web/router/pppoe_create.html',
-                                   organization=current_organization, user=current_user, router=router)
-
-        # Create on MikroTik via VPS + save to database
-        result = router_service.create_pppoe_server(
-            router_id=router_uuid,
-            organization_id=current_organization.id,
-            data=data,
-        )
-        flash('PPPoE server created on router!', 'success')
-
-    except ValueError:
-        flash('Invalid router ID format', 'danger')
-        return redirect(url_for('router_web.index', org_id=org_id))
-    except Exception as e:
-        logger.error(f"Error creating PPPoE server: {e}", exc_info=True)
-        flash(f'Error: {str(e)}', 'danger')
-
-    return redirect(url_for('router_web.show', org_id=org_id, router_id=router_id))
-
 
 @router_web_bp.route('/pppoe-servers/<pppoe_id>/edit', methods=['GET', 'POST'])
 @web_router_access_required

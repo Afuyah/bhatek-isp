@@ -160,10 +160,10 @@
         <div class="card" style="overflow:hidden;">
             <div style="display:flex;justify-content:space-between;align-items:center;padding:14px 20px;border-bottom:1px solid var(--border);">
                 <h3 style="font-size:10.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;margin:0;">Hotspot Servers ({{ hotspot_servers|length }})</h3>
-                <a href="{{ url_for('router_web.create_hotspot', org_id=organization.id) }}?router_id={{ router.id }}" class="btn btn-accent btn-xs">Add</a>
+                <a href="{{ url_for('router_web.wizard', org_id=organization.id, router_id=router.id) }}" class="btn btn-outline btn-xs">Configure in Link a MikroTik</a>
             </div>
             {% if hotspot_servers %}<div class="table-wrap"><table class="table-simple"><thead><tr><th>Name</th><th>Hotspot ID</th><th>Status</th><th></th></tr></thead><tbody>{% for hs in hotspot_servers %}<tr><td style="font-weight:700;">{{ hs.name }}</td><td><code style="background:var(--surface-alt);padding:2px 8px;border-radius:5px;font-size:11px;">{{ hs.hotspot_id }}</code></td><td><span class="pill {{ 'pill-green' if hs.is_active else 'pill-red' }}">{{ 'Active' if hs.is_active else 'Off' }}</span></td><td><a href="{{ url_for('router_web.edit_hotspot', org_id=organization.id, hotspot_id=hs.id) }}" style="color:var(--text-alt);font-weight:600;font-size:11px;">Edit</a></td></tr>{% endfor %}</tbody></table></div>
-            {% else %}<div style="text-align:center;padding:48px;color:var(--text-muted);">{{ icon('wifi', '', 'font-size:28px;display:block;margin-bottom:8px;') }}<p style="font-weight:600;font-size:12px;">No hotspot servers</p></div>{% endif %}
+            {% else %}<div style="text-align:center;padding:48px;color:var(--text-muted);">{{ icon('wifi', '', 'font-size:28px;display:block;margin-bottom:8px;') }}<p style="font-weight:600;font-size:12px;">Not configured yet — choose Hotspot in “Link a MikroTik”.</p></div>{% endif %}
         </div>
     </div>
 
@@ -172,10 +172,10 @@
         <div class="card" style="overflow:hidden;">
             <div style="display:flex;justify-content:space-between;align-items:center;padding:14px 20px;border-bottom:1px solid var(--border);">
                 <h3 style="font-size:10.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;margin:0;">PPPoE Servers ({{ pppoe_servers|length }})</h3>
-                <a href="{{ url_for('router_web.create_pppoe', org_id=organization.id) }}?router_id={{ router.id }}" class="btn btn-accent btn-xs">Add</a>
+                <a href="{{ url_for('router_web.wizard', org_id=organization.id, router_id=router.id) }}" class="btn btn-outline btn-xs">Configure in Link a MikroTik</a>
             </div>
             {% if pppoe_servers %}<div class="table-wrap"><table class="table-simple"><thead><tr><th>Name</th><th>Service</th><th>Status</th><th></th></tr></thead><tbody>{% for ps in pppoe_servers %}<tr><td style="font-weight:700;">{{ ps.name }}</td><td><code style="background:var(--surface-alt);padding:2px 8px;border-radius:5px;font-size:11px;">{{ ps.service_name or '—' }}</code></td><td><span class="pill {{ 'pill-green' if ps.is_active else 'pill-red' }}">{{ 'Active' if ps.is_active else 'Off' }}</span></td><td><a href="{{ url_for('router_web.edit_pppoe', org_id=organization.id, pppoe_id=ps.id) }}" style="color:var(--text-alt);font-weight:600;font-size:11px;">Edit</a></td></tr>{% endfor %}</tbody></table></div>
-            {% else %}<div style="text-align:center;padding:48px;color:var(--text-muted);">{{ icon('network-wired', '', 'font-size:28px;display:block;margin-bottom:8px;') }}<p style="font-weight:600;font-size:12px;">No PPPoE servers</p></div>{% endif %}
+            {% else %}<div style="text-align:center;padding:48px;color:var(--text-muted);">{{ icon('network-wired', '', 'font-size:28px;display:block;margin-bottom:8px;') }}<p style="font-weight:600;font-size:12px;">Not configured yet — choose PPPoE in “Link a MikroTik”.</p></div>{% endif %}
         </div>
     </div>
 
