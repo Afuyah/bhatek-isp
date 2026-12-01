@@ -321,6 +321,20 @@ def check_connection(org_id, router_id, current_user=None, current_organization=
 # ONBOARDING WIZARD  (Identity -> Provision -> Services -> Done)
 # =============================================================================
 
+def _portal_command_for(router):
+    """One-liner that (re)installs the branded portal + certificate."""
+    try:
+        link = router_service.onboarding_link(router)
+        url = (link.get('url') or '').rstrip('/')
+        if not url:
+            return None
+        return (f'/tool fetch mode=https url="{url}/install.rsc" '
+                f'dst-path=bhatek-portal.rsc; /import file-name=bhatek-portal.rsc')
+    except Exception as exc:
+        logger.warning(f"Could not build the portal command for {router.id}: {exc}")
+        return None
+
+
 def _wizard_config_from_form(form):
     """Translate the wizard form into the provisioner's config shape."""
     services = [s for s in form.getlist('services') if s in ('hotspot', 'pppoe')]
@@ -371,6 +385,23 @@ def wizard(org_id, router_id, current_user=None, current_organization=None):
             logger.error(f"Could not build onboarding link for {router.id}: {exc}")
 
     result = None
+    if request.method == 'POST' and request.form.get('action') == 'identity':
+        name = (request.form.get('name') or '').strip()
+        description = (request.form.get('description') or '').strip()
+        updates = {}
+        if name and name != router.name:
+            updates['name'] = name
+        if description != (router.description or ''):
+            updates['description'] = description
+        if updates:
+            try:
+                router_service.update_router(router_uuid, current_organization.id, updates)
+                flash('Router details saved.', 'success')
+            except Exception as exc:
+                logger.error(f"Identity update failed for {router.id}: {exc}", exc_info=True)
+                flash(f'Could not save the router details: {exc}', 'danger')
+        return redirect(url_for('router_web.wizard', org_id=org_id, router_id=router_id))
+
     if request.method == 'POST':
         config = _wizard_config_from_form(request.form)
         action = request.form.get('action', 'apply')
@@ -395,6 +426,7 @@ def wizard(org_id, router_id, current_user=None, current_organization=None):
         organization=current_organization, user=current_user, router=router,
         config=config, result=result,
         onboarding_command=onboarding_command, onboarding_expires=onboarding_expires,
+        portal_command=_portal_command_for(router),
         provisioned_at=(router.settings or {}).get('provisioned_at'),
         context=_get_router_context(current_organization.id),
     )

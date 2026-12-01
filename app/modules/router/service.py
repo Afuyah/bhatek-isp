@@ -569,8 +569,13 @@ class RouterService:
                     'terminal; regenerate if it expires or the import fails.',
         }
 
-    def redeem_provision_payload(self, payload: str):
-        """Validate a signed provisioning payload and return (router, error)."""
+    def redeem_provision_payload(self, payload: str, consume: bool = True):
+        """Validate a signed provisioning payload and return (router, error).
+
+        ``consume=False`` is used by the portal/certificate fetches: they belong
+        to the same signed link but must stay reachable after the router has
+        already redeemed it, so the used-at check is skipped.
+        """
         from itsdangerous import BadSignature, SignatureExpired
 
         from app.core.time import utcnow
@@ -596,14 +601,68 @@ class RouterService:
             return None, 'used'
         if router.onboarding_token_expires_at and router.onboarding_token_expires_at < utcnow():
             return None, 'expired'
-        if (router.onboarding_used_at
-                and utcnow() - router.onboarding_used_at
-                > timedelta(minutes=self.ONBOARDING_GRACE_MINUTES)):
-            return None, 'used'
-        if router.onboarding_used_at is None:
-            router.onboarding_used_at = utcnow()
-            db.session.commit()
+        if consume:
+            if (router.onboarding_used_at
+                    and utcnow() - router.onboarding_used_at
+                    > timedelta(minutes=self.ONBOARDING_GRACE_MINUTES)):
+                return None, 'used'
+            if router.onboarding_used_at is None:
+                router.onboarding_used_at = utcnow()
+                db.session.commit()
         return router, None
+
+    def hotspot_bundle(self, router):
+        """Render the branded hotspot files for this router's organization."""
+        from app.integrations.mikrotik.hotspot_bundle import portal_files
+
+        org = Organization.query.get(router.organization_id)
+        return portal_files(org, router)
+
+    def hotspot_certificate(self, router):
+        """Self-signed certificate/key for the hotspot login page."""
+        from app.integrations.mikrotik.hotspot_bundle import generate_certificate
+
+        topo = (router.settings or {}).get('topology', {}) if isinstance(router.settings, dict) else {}
+        common_name = topo.get('dns_name') or f'hotspot-{router.wireguard_ip or router.id}'
+        return generate_certificate(str(common_name))
+
+    def portal_install_script(self, router, payload: str) -> str:
+        """A RouterOS script that copies the portal files and certificate down.
+
+        Served as ``/provision/<payload>/install.rsc`` and run by the operator
+        (or chained from the onboarding script) with one fetch + import.
+        """
+        from app.integrations.mikrotik.hotspot_bundle import BUNDLE_FILES
+
+        base = self._onboarding_base_url()
+        topo = (router.settings or {}).get('topology', {}) if isinstance(router.settings, dict) else {}
+        cn = str(topo.get('dns_name') or f'hotspot-{router.wireguard_ip or router.id}')
+        lines = [
+            f'# {router.name} - hotspot portal',
+            f'# files: {len(BUNDLE_FILES)} html + certificate',
+            '',
+            '# 1. Portal files',
+        ]
+        for name in BUNDLE_FILES:
+            lines.append(
+                f'/tool fetch mode=https url="{base}/provision/{payload}/hotspot/{name}" '
+                f'dst-path=hotspot/{name}'
+            )
+        lines += [
+            '',
+            '# 2. Certificate for the login page',
+            f'/tool fetch mode=https url="{base}/provision/{payload}/cert/cert.pem" dst-path=bhatek-cert.pem',
+            f'/tool fetch mode=https url="{base}/provision/{payload}/cert/key.pem" dst-path=bhatek-key.pem',
+            '/certificate import file-name=bhatek-key.pem passphrase=""',
+            '/certificate import file-name=bhatek-cert.pem passphrase=""',
+            '',
+            '# 3. Point the hotspot profile at the certificate',
+            f'/ip hotspot profile set [find name="hs-bhatek"] ssl-certificate="{cn}"',
+            '',
+            '# 4. Done',
+            ':log info "Bhatek portal installed"',
+        ]
+        return "\n".join(lines)
 
     def redeem_onboarding_token(self, token: str):
         """Validate a token and return (router, error_reason)."""
@@ -630,7 +689,7 @@ class RouterService:
         self._issue_onboarding_token(router)
         return self.onboarding_link(router)
 
-    def render_onboarding_script(self, router) -> str:
+    def render_onboarding_script(self, router, payload: str = None) -> str:
         """Rebuild the script for a router, decrypting its stored credentials."""
         wg_private_key = ''
         if router.wireguard_private_key_encrypted:
@@ -645,7 +704,7 @@ class RouterService:
             except Exception as exc:
                 logger.error("Cannot decrypt API password for %s: %s", router.id, exc)
         org = Organization.query.get(router.organization_id)
-        return self._generate_mikrotik_setup_script(
+        script = self._generate_mikrotik_setup_script(
             wireguard_ip=router.wireguard_ip or '10.0.0.0',
             mikrotik_private_key=wg_private_key or 'KEY_NOT_AVAILABLE',
             radius_secret=router.radius_secret or 'SECRET_NOT_AVAILABLE',
@@ -654,6 +713,19 @@ class RouterService:
             api_username=router.username,
             api_password=api_password or None,
         )
+
+        # Hotspot selected? pull the branded portal + certificate down too. The
+        # install script is idempotent, so it can be re-run after a rebrand.
+        topo = (router.settings or {}).get('topology', {}) if isinstance(router.settings, dict) else {}
+        if payload and 'hotspot' in (topo.get('services') or ['hotspot']):
+            base = self._onboarding_base_url()
+            script += (
+                f'\n\n# 7. Captive portal files + certificate\n'
+                f'/tool fetch mode=https url="{base}/provision/{payload}/install.rsc" '
+                f'dst-path=bhatek-portal.rsc\n'
+                f'/import file-name=bhatek-portal.rsc'
+            )
+        return script
 
     def _router_name_from(self, description: str) -> str:
         """Derive a stable, readable name from the description."""

@@ -51,17 +51,30 @@
     <section class="wz-panel" data-panel="identity">
         <div class="wz-card">
             <h5 class="wz-h">Router identity</h5>
-            <p class="wz-p">This is the router you are linking. You can rename or describe it from the router page.</p>
-            <dl class="wz-dl">
-                <dt>Name</dt><dd>{{ router.name }}</dd>
-                <dt>Organization</dt><dd>{{ organization.name }}</dd>
-                <dt>VPN address</dt><dd>{{ router.wireguard_ip or 'not allocated yet' }}</dd>
-                <dt>Description</dt><dd>{{ router.description or '—' }}</dd>
-                <dt>Status</dt><dd>{{ router.status or 'unknown' }}</dd>
-            </dl>
-            <div class="wz-actions">
-                <button type="button" class="wz-btn wz-primary" data-next="provision">Continue</button>
-            </div>
+            <p class="wz-p">Name and describe this router so it is recognisable later. Both can be changed here.</p>
+
+            <form method="POST" action="{{ url_for('router_web.wizard', org_id=organization.id, router_id=router.id) }}">
+                <input type="hidden" name="action" value="identity">
+                <label class="wz-label" for="wz-name">Router name</label>
+                <input id="wz-name" type="text" name="name" maxlength="255" value="{{ router.name }}" required
+                       style="width:100%;max-width:380px;padding:9px 11px;border:1px solid var(--border);border-radius:10px;font-size:13px;">
+
+                <label class="wz-label" for="wz-desc" style="margin-top:12px;">Description</label>
+                <textarea id="wz-desc" name="description" rows="3" maxlength="500"
+                          placeholder="e.g. Ruiru hotspot — main street shop"
+                          style="width:100%;max-width:520px;padding:9px 11px;border:1px solid var(--border);border-radius:10px;font-size:13px;">{{ router.description or '' }}</textarea>
+
+                <dl class="wz-dl" style="margin-top:16px;">
+                    <dt>Organization</dt><dd>{{ organization.name }}</dd>
+                    <dt>VPN address</dt><dd>{{ router.wireguard_ip or 'not allocated yet' }}</dd>
+                    <dt>Status</dt><dd>{{ router.status or 'unknown' }}</dd>
+                </dl>
+
+                <div class="wz-actions">
+                    <button type="submit" class="wz-btn">Save details</button>
+                    <button type="button" class="wz-btn wz-primary" data-next="provision">Continue</button>
+                </div>
+            </form>
         </div>
     </section>
 
@@ -189,6 +202,15 @@
                 {% if provisioned_at %}
                 <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:11px 13px;font-size:11.5px;color:#1e40af;margin-bottom:12px;">
                     This router was configured on {{ provisioned_at }}. Applying again replaces that configuration.
+                </div>
+                {% endif %}
+
+                {% if portal_command %}
+                <div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin:0 0 14px;background:#fbfcfd;">
+                    <div style="font-size:12px;font-weight:800;color:var(--text);margin-bottom:4px;">Captive portal files &amp; certificate</div>
+                    <p class="wz-p" style="margin:0 0 8px;">Hotspot needs its login pages and a certificate on the router. The onboarding command installs them automatically; for an already-linked router run this once:</p>
+                    <pre id="portal-cmd" style="margin:0 0 8px;padding:10px;background:#0c1422;color:#e5e7eb;border-radius:8px;font-size:11px;overflow:auto;white-space:pre-wrap;">{{ portal_command }}</pre>
+                    <button type="button" class="wz-btn" onclick="wzCopyById('portal-cmd', this)">Copy portal command</button>
                 </div>
                 {% endif %}
 
@@ -391,13 +413,14 @@
     show('identity');
 })();
 
-function wzCopy() {
-    var t = document.getElementById('onboard-cmd');
+function wzCopyById(id, button) {
+    var t = document.getElementById(id);
     if (!t) return;
     navigator.clipboard.writeText(t.textContent.trim()).then(function () {
-        var b = event && event.target;
-        if (b) { var old = b.textContent; b.textContent = 'Copied'; setTimeout(function () { b.textContent = old; }, 1200); }
+        if (button) { var old = button.textContent; button.textContent = 'Copied'; setTimeout(function () { button.textContent = old; }, 1200); }
     });
 }
+
+function wzCopy() { wzCopyById('onboard-cmd', event && event.target); }
 </script>
 {% endblock %}
