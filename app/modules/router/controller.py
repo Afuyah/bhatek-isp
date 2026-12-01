@@ -170,6 +170,16 @@ class RouterController:
     # =========================================================================
 
     @token_required
+    def list_interfaces(self, router_id):
+        """GET /api/v1/routers/<router_id>/interfaces - live port list."""
+        try:
+            result = self.service.list_interfaces(router_id, g.organization_id)
+            payload = {'success': not result.get('error'), **result}
+            return jsonify(payload), 200
+        except Exception as e:
+            logger.error(f"Interface listing failed: {e}", exc_info=True)
+            return jsonify({'success': False, 'interfaces': [], 'error': str(e)}), 400
+
     def provision_plan(self, router_id):
         """GET /api/v1/routers/<router_id>/provision-plan
 

@@ -9,7 +9,7 @@ Route prefix: /organization/<org_id>/routers
 
 from flask import (
     Blueprint, render_template, redirect, url_for,
-    flash, session, request, abort,
+    flash, session, request, abort, jsonify,
 )
 from functools import wraps
 from uuid import UUID
@@ -315,6 +315,101 @@ def check_connection(org_id, router_id, current_user=None, current_organization=
         logger.error(f"Router check failed: {e}", exc_info=True)
         flash(f'Check failed: {e}', 'danger')
     return redirect(url_for('router_web.show', org_id=org_id, router_id=router_id))
+
+
+# =============================================================================
+# ONBOARDING WIZARD  (Identity -> Provision -> Services -> Done)
+# =============================================================================
+
+def _wizard_config_from_form(form):
+    """Translate the wizard form into the provisioner's config shape."""
+    services = [s for s in form.getlist('services') if s in ('hotspot', 'pppoe')]
+    ports = form.getlist('lan_ports')
+    return {
+        'uplink': (form.get('uplink') or 'ether1').strip(),
+        'lan_ports': [p for p in ports if p.strip()],
+        'use_wlan': bool(form.getlist('lan_ports') and
+                         any(p.startswith('wlan') or p.startswith('wifi') for p in ports)),
+        'ssid': (form.get('ssid') or '').strip() or None,
+        'services': services or ['hotspot'],
+        'anti_sharing': form.get('anti_sharing') == 'on',
+        'subnet': (form.get('subnet') or '').strip(),
+        'wlan_driver': (form.get('wlan_driver') or 'wifi').strip(),
+    }
+
+
+@router_web_bp.route('/<router_id>/wizard', methods=['GET', 'POST'])
+@web_router_access_required
+def wizard(org_id, router_id, current_user=None, current_organization=None):
+    """Step-by-step onboarding: identity, provisioning link, services, done."""
+    try:
+        router_uuid = UUID(router_id)
+        router = router_service.get_router(router_uuid, current_organization.id)
+    except ValueError:
+        flash('Invalid router ID format', 'danger')
+        return redirect(url_for('router_web.index', org_id=org_id))
+
+    saved = dict((router.settings or {}).get('topology', {}))
+    config = {
+        'uplink': saved.get('uplink', 'ether1'),
+        'lan_ports': saved.get('lan_ports') or ['ether2', 'ether3', 'ether4', 'ether5'],
+        'ssid': saved.get('ssid') or '',
+        'services': saved.get('services') or ['hotspot'],
+        'anti_sharing': saved.get('anti_sharing', False),
+        'subnet': saved.get('subnet') or '',
+        'use_wlan': saved.get('use_wlan', True),
+    }
+
+    onboarding_command = None
+    onboarding_expires = None
+    if not router.wireguard_ip or router.status not in ('online', 'pending_services'):
+        try:
+            link = router_service.onboarding_link(router)
+            onboarding_command = link.get('command')
+            onboarding_expires = link.get('expires_at')
+        except Exception as exc:
+            logger.error(f"Could not build onboarding link for {router.id}: {exc}")
+
+    result = None
+    if request.method == 'POST':
+        config = _wizard_config_from_form(request.form)
+        action = request.form.get('action', 'apply')
+        try:
+            result = router_service.provision_config(
+                router_uuid, current_organization.id, config=config,
+                dry_run=(action == 'preview'))
+            if action == 'apply':
+                if result.get('success'):
+                    router.status = 'online'
+                    db.session.commit()
+                    flash('Configuration applied - the router is serving subscribers.', 'success')
+                else:
+                    flash(f"Applied with failures: {', '.join(result.get('failed', []))}", 'danger')
+                return redirect(url_for('router_web.wizard', org_id=org_id, router_id=router_id))
+        except Exception as exc:
+            logger.error(f"Wizard apply failed for {router.id}: {exc}", exc_info=True)
+            flash(f'Could not apply the configuration: {exc}', 'danger')
+
+    return render_template(
+        'web/router/wizard.html',
+        organization=current_organization, user=current_user, router=router,
+        config=config, result=result,
+        onboarding_command=onboarding_command, onboarding_expires=onboarding_expires,
+        provisioned_at=(router.settings or {}).get('provisioned_at'),
+        context=_get_router_context(current_organization.id),
+    )
+
+
+@router_web_bp.route('/<router_id>/interfaces.json')
+@web_router_access_required
+def router_interfaces(org_id, router_id, current_user=None, current_organization=None):
+    """Live interface list for the wizard's port picker."""
+    try:
+        payload = router_service.list_interfaces(UUID(router_id), current_organization.id)
+    except Exception as exc:
+        logger.warning(f"Interface refresh failed for {router_id}: {exc}")
+        payload = {'interfaces': [], 'error': str(exc)}
+    return jsonify(payload)
 
 
 # =============================================================================

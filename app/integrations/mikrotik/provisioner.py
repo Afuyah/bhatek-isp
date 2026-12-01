@@ -50,9 +50,40 @@ class Step:
         }
 
 
+SERVICES = ('hotspot', 'pppoe')
+
+
+def _normalise_services(value) -> List[str]:
+    """Accept a list or a comma string; keep only known services."""
+    if isinstance(value, str):
+        value = [part.strip() for part in value.split(',')]
+    picked = [str(v).strip().lower() for v in (value or []) if str(v).strip()]
+    picked = [v for v in picked if v in SERVICES]
+    return picked
+
+
+def _subnet_bits(cidr: str):
+    """Return (network, gateway, prefix) for a CIDR, or None when unusable."""
+    import ipaddress
+
+    try:
+        net = ipaddress.ip_network(str(cidr).strip(), strict=False)
+    except (ValueError, TypeError):
+        return None
+    if net.version != 4:
+        return None
+    return str(net), str(next(net.hosts())), net.prefixlen
+
+
 @dataclass
 class Topology:
-    """How this router's physical interfaces are used."""
+    """How this router's physical interfaces and services are used.
+
+    Mirrors the onboarding wizard: which uplink to leave alone, which ports (and
+    optionally the radio) join the subscriber bridge, which services to run
+    (hotspot and/or PPPoE), whether anti-sharing is on, and an optional custom
+    subnet for the bridge.
+    """
 
     uplink: str = 'ether1'
     lan_ports: List[str] = field(default_factory=lambda: ['ether2', 'ether3', 'ether4', 'ether5'])
@@ -64,6 +95,12 @@ class Topology:
     hotspot_gateway: str = '10.10.88.1'
     dns_name: str = 'wifi.bhalinks.com'
     portal_url: str = 'https://bhatek-isp.fly.dev'
+    #: Which subscriber services this router runs: 'hotspot' and/or 'pppoe'.
+    services: List[str] = field(default_factory=lambda: ['hotspot'])
+    #: TTL guard that stops one paid login being tethered to many devices.
+    anti_sharing: bool = False
+    #: Optional custom bridge network, e.g. '172.31.0.0/16'.
+    subnet: str = ''
 
     @classmethod
     def from_config(cls, data: Dict[str, Any]) -> 'Topology':
@@ -71,7 +108,8 @@ class Topology:
         lan = data.get('lan_ports')
         if isinstance(lan, str):
             lan = [p.strip() for p in lan.split(',') if p.strip()]
-        return cls(
+        services = _normalise_services(data.get('services'))
+        topo = cls(
             uplink=data.get('uplink') or 'ether1',
             lan_ports=list(lan) if lan else ['ether2', 'ether3', 'ether4', 'ether5'],
             use_wlan=bool(data.get('use_wlan', True)),
@@ -81,11 +119,46 @@ class Topology:
             hotspot_gateway=data.get('hotspot_gateway') or '10.10.88.1',
             dns_name=data.get('dns_name') or 'wifi.bhalinks.com',
             portal_url=data.get('portal_url') or 'https://bhatek-isp.fly.dev',
+            services=services or ['hotspot'],
+            anti_sharing=bool(data.get('anti_sharing', False)),
+            subnet=(data.get('subnet') or '').strip(),
         )
+        return topo
+
+    # -- derived addressing -------------------------------------------------
+    @property
+    def network(self) -> str:
+        """The bridge network, custom subnet when given."""
+        if self.subnet:
+            bits = _subnet_bits(self.subnet)
+            if bits:
+                return bits[0]
+        return self.hotspot_network
+
+    @property
+    def gateway(self) -> str:
+        """First usable address on the bridge network."""
+        if self.subnet:
+            bits = _subnet_bits(self.subnet)
+            if bits:
+                return bits[1]
+        return self.hotspot_gateway
+
+    @property
+    def prefix(self) -> int:
+        if self.subnet:
+            bits = _subnet_bits(self.subnet)
+            if bits:
+                return bits[2]
+        return 24
+
+    @property
+    def bridge_address(self) -> str:
+        return f'{self.gateway}/{self.prefix}'
 
     @property
     def pool_range(self) -> str:
-        base = self.hotspot_gateway.rsplit('.', 1)[0]
+        base = self.gateway.rsplit('.', 1)[0]
         return f'{base}.10-{base}.254'
 
 
@@ -145,11 +218,11 @@ def _topology_steps(topo: Topology) -> List[Step]:
     for port in [*topo.lan_ports, *(['wlan1'] if topo.use_wlan else [])]:
         port_commands.append(('/interface/bridge/port/add', {
             'bridge': 'bridge-hotspot', 'interface': port, 'comment': f'{COMMENT}-port'}))
-    address = topo.hotspot_gateway + '/24'
     return [
         Step('bridge', 'Create the customer bridge', port_commands, role='topology'),
         Step('addressing', 'Address the customer bridge', [
-            ('/ip/address/add', {'address': address, 'interface': 'bridge-hotspot',
+            ('/ip/address/remove', {'numbers': f'[find comment="{COMMENT}-addr"]'}),
+            ('/ip/address/add', {'address': topo.bridge_address, 'interface': 'bridge-hotspot',
                                  'comment': f'{COMMENT}-addr'}),
         ], role='topology'),
     ]
@@ -180,15 +253,15 @@ def _hotspot_steps(topo: Topology) -> List[Step]:
                                      'address-pool': 'hs-pool', 'disabled': 'no',
                                      'comment': f'{COMMENT}-dhcp'}),
             ('/ip/dhcp-server/network/add', {
-                'address': topo.hotspot_network, 'gateway': topo.hotspot_gateway,
-                'dns-server': topo.hotspot_gateway, 'comment': f'{COMMENT}-dhcpnet'}),
+                'address': topo.network, 'gateway': topo.gateway,
+                'dns-server': topo.gateway, 'comment': f'{COMMENT}-dhcpnet'}),
         ], role='hotspot'),
         Step('dns', 'Resolver for pre-login clients', [
             ('/ip/dns/set', {'servers': '1.1.1.1,8.8.8.8', 'allow-remote-requests': 'yes'}),
         ], role='hotspot'),
         Step('hotspot_profile', 'Hotspot profile bound to platform RADIUS', [
             ('/ip/hotspot/profile/add', {
-                'name': 'hs-bhatek', 'hotspot-address': topo.hotspot_gateway,
+                'name': 'hs-bhatek', 'hotspot-address': topo.gateway,
                 'dns-name': topo.dns_name, 'login-by': 'http-pap',
                 'use-radius': 'yes', 'radius-accounting': 'yes',
                 'radius-interim-update': '5m',
@@ -211,13 +284,76 @@ def _hotspot_steps(topo: Topology) -> List[Step]:
     ]
 
 
+def _pppoe_steps(topo: Topology) -> List[Step]:
+    """PPPoE service for always-on broadband subscribers, authenticated by RADIUS."""
+    return [
+        Step('pppoe_pool', 'Address pool for PPPoE subscribers', [
+            ('/ip/pool/remove', {'numbers': f'[find comment="{COMMENT}-pppoe-pool"]'}),
+            ('/ip/pool/add', {'name': 'pppoe-pool', 'ranges': topo.pool_range,
+                              'comment': f'{COMMENT}-pppoe-pool'}),
+        ], role='pppoe'),
+        Step('pppoe_profile', 'PPPoE profile bound to platform RADIUS', [
+            ('/ppp/profile/remove', {'numbers': f'[find comment="{COMMENT}-pppoe-profile"]'}),
+            ('/ppp/profile/add', {
+                'name': 'pppoe-bhatek', 'local-address': topo.gateway,
+                'remote-address': 'pppoe-pool', 'use-radius': 'yes',
+                'comment': f'{COMMENT}-pppoe-profile'}),
+        ], role='pppoe'),
+        Step('pppoe_server', 'Serve PPPoE on the subscriber bridge', [
+            ('/interface/pppoe-server/server/remove',
+             {'numbers': f'[find comment="{COMMENT}-pppoe-server"]'}),
+            ('/interface/pppoe-server/server/add', {
+                'service-name': 'bhatek', 'interface': 'bridge-hotspot',
+                'default-profile': 'pppoe-bhatek', 'comment': f'{COMMENT}-pppoe-server'}),
+        ], role='pppoe'),
+        Step('pppoe_aaa', 'PPP AAA through the platform', [
+            ('/ppp/aaa/set', {'use-radius': 'yes', 'accounting': 'yes',
+                              'interim-update': '5m'}),
+        ], role='pppoe'),
+    ]
+
+
+def _anti_sharing_steps(topo: Topology) -> List[Step]:
+    """TTL guard: one paid login should not be tethered to a dozen devices.
+
+    Forwarded packets leave with TTL 1, so a device behind a phone cannot route
+    them further; SYNs arriving from the bridge with TTL 1 are dropped so the
+    trick cannot be replayed in reverse.
+    """
+    return [
+        Step('anti_sharing', 'Block connection sharing (TTL guard)', [
+            ('/ip/firewall/mangle/remove', {'numbers': f'[find comment="{COMMENT}-ttl"]'}),
+            ('/ip/firewall/mangle/add', {
+                'chain': 'forward', 'out-interface': 'bridge-hotspot',
+                'protocol': 'tcp', 'tcp-flags': 'syn',
+                'action': 'change-ttl', 'new-ttl': 'set:1',
+                'comment': f'{COMMENT}-ttl'}),
+            ('/ip/firewall/filter/remove', {'numbers': f'[find comment="{COMMENT}-ttl-drop"]'}),
+            ('/ip/firewall/filter/add', {
+                'chain': 'forward', 'in-interface': 'bridge-hotspot',
+                'protocol': 'tcp', 'tcp-flags': 'syn', 'ttl': 'equal:1',
+                'action': 'drop', 'comment': f'{COMMENT}-ttl-drop'}),
+        ], role='anti_sharing'),
+    ]
+
+
 def build_plan(topo: Topology, roles: Optional[List[str]] = None) -> List[Step]:
     """Return the ordered configuration plan.
 
-    ``roles`` filters the sections: ``hardening``, ``topology``, ``wlan``,
-    ``hotspot``. Default: all of them.
+    ``roles`` filters the sections explicitly. When it is omitted the plan is
+    derived from the operator's choices: hardening and topology always,
+    wlan when the radio is used, hotspot and/or pppoe per ``topo.services``,
+    and anti-sharing when enabled.
     """
-    roles = roles or ['hardening', 'topology', 'wlan', 'hotspot']
+    if roles is None:
+        roles = ['hardening', 'topology', 'wlan']
+        if 'hotspot' in topo.services:
+            roles.append('hotspot')
+        if 'pppoe' in topo.services:
+            roles.append('pppoe')
+        if topo.anti_sharing:
+            roles.append('anti_sharing')
+
     steps: List[Step] = []
     if 'hardening' in roles:
         steps += _hardening_steps(topo)
@@ -227,6 +363,13 @@ def build_plan(topo: Topology, roles: Optional[List[str]] = None) -> List[Step]:
         steps += _wlan_steps(topo)
     if 'hotspot' in roles:
         steps += _hotspot_steps(topo)
+    if 'pppoe' in roles:
+        steps += _pppoe_steps(topo)
+    if 'anti_sharing' in roles:
+        steps += _anti_sharing_steps(topo)
+    if topo.anti_sharing and 'anti_sharing' not in roles:
+        # an explicit role list still respects the operator's anti-sharing toggle
+        steps += _anti_sharing_steps(topo)
     return steps
 
 

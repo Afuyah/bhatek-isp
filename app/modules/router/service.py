@@ -775,6 +775,46 @@ class RouterService:
             'error': (problem.get('message') or problem.get('error')) if problem else None,
         }
 
+    def list_interfaces(self, router_id, organization_id) -> Dict[str, Any]:
+        """Ask the router for its interfaces (the wizard's Refresh button).
+
+        Returns names with type/running state so the port picker can show real
+        hardware instead of a guessed ether1..ether5 list.
+        """
+        router = self.repository.get_by_id(as_uuid(router_id), as_uuid(organization_id))
+        if not router:
+            raise ValidationError('Router not found')
+        if not router.wireguard_ip:
+            return {'interfaces': [], 'error': 'Router has no tunnel address yet'}
+
+        try:
+            reply = self._execute_via_vps(router, '/interface/print') or []
+        except Exception as exc:
+            logger.warning("Interface listing failed for %s: %s", router.id, exc)
+            return {'interfaces': [], 'error': str(exc)}
+
+        problem = next((r for r in reply if isinstance(r, dict) and (r.get('_trap') or r.get('error'))), None)
+        if problem:
+            return {'interfaces': [], 'error': problem.get('message') or problem.get('error')}
+
+        usable_types = {'ether', 'wlan', 'wifi', 'sfp', 'bridge', 'vlan', 'bonding'}
+        interfaces = []
+        for row in reply:
+            if not isinstance(row, dict) or not row.get('name'):
+                continue
+            kind = (row.get('type') or '').lower()
+            interfaces.append({
+                'name': row['name'],
+                'type': kind,
+                'running': str(row.get('running', '')).lower() in ('true', 'yes'),
+                'disabled': str(row.get('disabled', '')).lower() in ('true', 'yes'),
+                'comment': row.get('comment') or '',
+                'is_bridgeable': kind in usable_types,
+            })
+
+        interfaces.sort(key=lambda i: (not i['is_bridgeable'], i['name']))
+        return {'interfaces': interfaces, 'count': len(interfaces)}
+
     def provision_config(self, router_id, organization_id, config=None,
                          roles=None, dry_run=False) -> Dict[str, Any]:
         """Preview (dry_run) or apply the hardening/topology/hotspot plan."""
@@ -796,7 +836,11 @@ class RouterService:
             'lan_ports': topo.lan_ports,
             'use_wlan': topo.use_wlan,
             'ssid': topo.ssid,
-            'hotspot_network': topo.hotspot_network,
+            'services': topo.services,
+            'anti_sharing': topo.anti_sharing,
+            'subnet': topo.subnet,
+            'network': topo.network,
+            'gateway': topo.gateway,
         }
 
         if not dry_run:

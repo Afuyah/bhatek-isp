@@ -163,6 +163,13 @@ def get_pending_radius():
 # POST-ONBOARDING PROVISIONING
 
 
+@router_bp.route('/<router_id>/interfaces', methods=['GET'])
+@token_required
+def list_interfaces(router_id):
+    """Live interface list, used by the onboarding wizard's Refresh button."""
+    return controller.list_interfaces(router_id)
+
+
 @router_bp.route('/<router_id>/provision-plan', methods=['GET', 'POST'])
 @token_required
 def provision_plan(router_id):

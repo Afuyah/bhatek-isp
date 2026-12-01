@@ -131,3 +131,73 @@ def test_dry_run_endpoint_requires_a_tunnel(client):
     assert plan['dry_run'] is True
     assert any(step['key'] == 'firewall' for step in plan['steps'])
     assert plan['topology']['uplink'] == 'ether1'
+
+
+# --- services, anti-sharing and custom subnet (the onboarding wizard) -------
+
+def test_pppoe_service_alone_builds_pppoe_not_hotspot():
+    plan = build_plan(Topology(services=['pppoe']))
+    paths = _paths(plan)
+    assert '/ppp/profile/add' in paths
+    assert '/interface/pppoe-server/server/add' in paths
+    assert '/ip/hotspot/add' not in paths
+
+
+def test_both_services_build_both_sections():
+    plan = build_plan(Topology(services=['hotspot', 'pppoe']))
+    paths = _paths(plan)
+    assert '/ip/hotspot/add' in paths
+    assert '/interface/pppoe-server/server/add' in paths
+
+
+def test_pppoe_is_radius_bound():
+    plan = build_plan(Topology(services=['pppoe']))
+    profile = _attrs(plan, '/ppp/profile/add')[0]
+    assert profile['use-radius'] == 'yes'
+    assert _attrs(plan, '/ppp/aaa/set')[0]['use-radius'] == 'yes'
+
+
+def test_anti_sharing_adds_ttl_guard():
+    plan = build_plan(Topology(anti_sharing=True))
+    mangle = _attrs(plan, '/ip/firewall/mangle/add')
+    assert any(m.get('action') == 'change-ttl' and m.get('new-ttl') == 'set:1' for m in mangle)
+    drops = [r for r in _attrs(plan, '/ip/firewall/filter/add')
+             if r.get('comment', '').endswith('-ttl-drop')]
+    assert drops and drops[0]['ttl'] == 'equal:1' and drops[0]['action'] == 'drop'
+
+
+def test_anti_sharing_off_adds_nothing():
+    plan = build_plan(Topology(anti_sharing=False))
+    assert '/ip/firewall/mangle/add' not in _paths(plan)
+
+
+def test_custom_subnet_drives_address_and_pool():
+    topo = Topology(subnet='172.31.0.0/16')
+    assert topo.network == '172.31.0.0/16'
+    assert topo.gateway == '172.31.0.1'
+    assert topo.bridge_address == '172.31.0.1/16'
+    assert topo.pool_range == '172.31.0.10-172.31.0.254'
+
+    plan = build_plan(topo, roles=['topology', 'hotspot'])
+    address = _attrs(plan, '/ip/address/add')[0]['address']
+    assert address == '172.31.0.1/16'
+    dhcp = _attrs(plan, '/ip/dhcp-server/network/add')[0]
+    assert dhcp['address'] == '172.31.0.0/16'
+    assert dhcp['gateway'] == '172.31.0.1'
+
+
+def test_default_subnet_unchanged_when_not_custom():
+    topo = Topology()
+    assert topo.bridge_address == '10.10.88.1/24'
+    assert topo.pool_range == '10.10.88.10-10.10.88.254'
+
+
+def test_invalid_custom_subnet_falls_back_to_default():
+    topo = Topology(subnet='not-a-subnet')
+    assert topo.gateway == '10.10.88.1'
+    assert topo.bridge_address == '10.10.88.1/24'
+
+
+def test_services_accept_comma_string_from_a_form():
+    topo = Topology.from_config({'services': 'pppoe, hotspot'})
+    assert sorted(topo.services) == ['hotspot', 'pppoe']
